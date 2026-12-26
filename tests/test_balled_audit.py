@@ -18,6 +18,10 @@ from balledaudit import (charset, deb822, display, gitmirror,  # noqa
                          main, manifest, preflight, safefs)
 from balledaudit.errors import Reject, Stop  # noqa: E402
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(
+    __file__)), "..", "tools"))
+import build_deb  # noqa: E402
+
 ESC = chr(0x1B)
 RLO = chr(0x202E)
 
@@ -245,21 +249,12 @@ class EndToEnd(unittest.TestCase):
         return sh("git", "rev-parse", "HEAD", cwd=src).decode().strip()
 
     def build(self, version, commit, name="hello", src=None):
-        ## Build the deb the way Claude would, from the commit.
-        src = src or self.src
-        root = os.path.join(self.t, "build", f"{name}-{version}")
-        sh("git", "-C", src, "checkout", "-q", commit)
-        self.write(root, "DEBIAN/control", read(src, "debian/control") +
-                   f"Git-Commit: {commit}\n".encode())
-        self.write(root, "DEBIAN/postinst", read(src, "debian/postinst"),
-                   0o755)
-        self.write(root, "usr/bin/hello", read(src, "hello"), 0o755)
-        self.write(root, "etc/cron.d/hello", read(src, "cron"), 0o644)
-        sh("git", "-C", src, "checkout", "-q", "main")
-        rel = f"pool/{name}_{version}_all.deb"
-        sh("dpkg-deb", "--root-owner-group", "-Zxz", "--build", root,
-           os.path.join(self.t, "repo", rel))
-        return rel
+        ## Build the deb the way Claude does, with tools/build_deb.py.
+        target = build_deb.build(src or self.src, commit,
+                                 os.path.join(self.t, "repo", "pool"))
+        self.assertEqual(os.path.basename(target),
+                         f"{name}_{version}_all.deb")
+        return f"pool/{name}_{version}_all.deb"
 
     def propose(self, *lines):
         self.write(self.t + "/staging", "proposal",
