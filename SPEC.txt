@@ -1,0 +1,502 @@
+# 0 balled-audit [-]
+#
+# balled-audit audits changes to the balled.melon.org apt repository
+# and, when its owner approves them, signs the new repository index
+# with the repository signing key.  It runs on water as kris.
+#
+# This file is the specification.  Every section heading ends with
+# the file that implements the section, in brackets, or [-] when no
+# file does.  Each implementing file carries its sections verbatim,
+# at column 0, in the same order as here, so that a side-by-side
+# diff of this file against an implementing file shows only code on
+# one side and other files' sections on the other.
+# tools/check_spec.py enforces this (13).
+#
+# 0.1 Threat model [-]
+#
+# Claude (the claude user on water and horned) builds the packages,
+# writes this tool, and controls the live repository directory, the
+# staging directory and the GitHub repositories the packages come
+# from.  The tool treats everything Claude controls as hostile.  The
+# root of trust is kris's review of this tool's source at a pinned
+# commit, kris's signing key, and kris's files in the config
+# directory.
+#
+# The attacks the tool defends against, and where:
+#  - swapping files between audit and signature: the tool works only
+#    on a private snapshot (2);
+#  - hiding code from the reviewer with control characters, terminal
+#    escapes, bidi or invisible characters, or lookalike letters: the
+#    character allow-list must pass before any diff is shown (5.3);
+#  - shipping code that differs from the reviewed source: the deb
+#    must match its git commit exactly (5.5);
+#  - shipping binaries, which can't be reviewed as source: every file
+#    must be text (5.4);
+#  - rewriting git history to drop reviewed code: each new commit
+#    must descend from the last approved one (5.2);
+#  - shadowing Debian packages, downgrades and epochs (4.2);
+#  - symlink and hardlink tricks in directories Claude owns (1.5,
+#    2.1, 10.1);
+#  - getting kris to sign an index Claude built: the tool builds its
+#    own (7.2).
+#
+# 0.2 Conventions [-]
+#
+# Fail closed: anything unexpected, unparseable or ambiguous stops
+# the run, or rejects the package concerned, with the reason shown.
+# Text from untrusted input passes through display.safe() before it
+# is shown (12.1).
+# Code comments that are not part of this specification start with
+# "## " or are indented.
+# The tool's source is printable ASCII.  Spec lines are at most 72
+# characters long.
+#
+# 0.3 Installation [-]
+#
+# Debian packages needed on water: python3, python3-apt, git,
+# git-delta, gnupg, gpgv, dpkg, apt-utils, less.
+#
+# Install a reviewed commit of this repository into a directory that
+# only kris can write, and run it from there:
+#   git clone <url> ~/src/balled-audit
+#   git -C ~/src/balled-audit checkout --detach <reviewed commit>
+#   ~/src/balled-audit/balled-audit
+#
+# One-time setup of the config directory, inside the gocryptfs mount
+# and reached through a symlink (1.1):
+#   mkdir -m 700 ~/private/balled-audit
+#   ln -s ~/private/balled-audit ~/.config/balled-audit
+#   cd ~/.config/balled-audit
+#   echo 'balled-audit config directory' > SENTINEL
+#   (write the file "config", 1.3)
+#   printf 'balled-audit-state 1\n' > state
+#   gpg --export <fingerprint> > balled.gpg
+#   chmod 600 SENTINEL config state balled.gpg
+#   git init     (optional: keeps a history of state and log, 11.3)
+#
+# 1 Preflight [balledaudit/main.py]
+#
+# Check the environment before touching anything Claude controls
+# (1.1 to 1.7).  Any failure stops the run.
+#
+# 1.1 Config directory [balledaudit/preflight.py]
+#
+# Refuse to run as root.  The config directory is
+# ~/.config/balled-audit, where ~ comes from the password database,
+# not $HOME.  It may be a symlink.  Resolve it, and check every
+# component of the resolved path, and of the resolved directory
+# holding the symlink: each must be owned by root or the running
+# user and must not be writable by group or others.  The directory
+# itself must have mode 0700 and contain the file SENTINEL holding
+# exactly the line "balled-audit config directory".  The tool never
+# creates the directory: if the gocryptfs mount is down, the sentinel
+# is missing and the run stops.  The files config, state and
+# balled.gpg must be regular files owned by the running user, with
+# no permissions for group or others.
+#
+# 1.2 Lock [balledaudit/preflight.py]
+#
+# Take an exclusive, non-blocking flock on the file "lock" in the
+# config directory.  If another run holds it, stop.
+#
+# 1.3 Config file [balledaudit/preflight.py]
+#
+# The file "config" in the config directory, in ASCII.  The first
+# line is "balled-audit-config 1".  Every other line is blank, a
+# comment starting with "#", or a key and a value separated by one
+# space.  Keys:
+#   key_fingerprint  the signing key: 40 upper-case hex digits
+#   gnupg_home       absolute path of kris's GnuPG home
+#   repo_dir         absolute path of the live repository
+#   staging_dir      absolute path of Claude's staging directory
+#   url_prefix       what every Vcs-Git URL must start with; it
+#                    starts with https:// (file:// is accepted for
+#                    tests) and ends with "/"
+#   debian_lists     absolute path of apt's lists directory
+#   debian_prefix    file name prefix of the Debian lists in it
+#   collision_ok     a package name allowed to share a Debian name
+# collision_ok is optional and may repeat; the others are required
+# and may appear once.  Anything else stops the run.
+#
+# 1.4 Running user [balledaudit/preflight.py]
+#
+# Refuse to run as the owner of repo_dir, that is, as claude.
+#
+# 1.5 Hardlink protection [balledaudit/preflight.py]
+#
+# /proc/sys/fs/protected_hardlinks must be 1, so that Claude can't
+# hardlink kris's files into directories Claude owns.
+#
+# 1.6 Programs [balledaudit/preflight.py]
+#
+# External programs are run by absolute path from /usr/bin, never
+# through $PATH: dpkg-deb, apt-ftparchive, git, delta, less, gpg and
+# gpgv.  Each must exist and be executable.
+#
+# 1.7 Signing key [balledaudit/preflight.py]
+#
+# gnupg_home must hold the secret key with key_fingerprint, able to
+# sign, not revoked and not expired.  Its expiry, if any, limits
+# Valid-Until (7.2).
+#
+# 2 Snapshot [balledaudit/main.py]
+#
+# Make a fresh private working directory under the config directory,
+# in work/, and copy into it everything the run will read from
+# Claude's directories.  Every later step uses only the snapshot.
+# The working directory is removed when the run ends.
+#
+# 2.1 Safe reading [balledaudit/safefs.py]
+#
+# Directories are opened one path component at a time from /, each
+# with O_NOFOLLOW and O_DIRECTORY.  Files are opened relative to
+# their directory with O_NOFOLLOW and O_NONBLOCK, and must be
+# regular files no larger than 64 MiB.
+#
+# 2.2 What is copied [balledaudit/snapshot.py]
+#
+# From repo_dir: InRelease and Packages, if present.  From
+# staging_dir: proposal, if present.  From repo_dir/pool: every deb
+# that the signed Packages names (3.3) or the proposal adds (4.1).
+# A deb that is named but missing stops the run.  The snapshot
+# records each file's SHA256.
+#
+# 3 Baseline [balledaudit/main.py]
+#
+# Establish the last state kris signed, and check it against the
+# state file.
+#
+# 3.1 Signed index [balledaudit/baseline.py]
+#
+# If the snapshot has an InRelease, verify it with gpgv against
+# balled.gpg in the config directory.  Exactly one signature, made
+# by key_fingerprint, must be valid.  Use the signed text that gpgv
+# outputs, never the file as it stands.  The text's SHA256 entry for
+# Packages must match the snapshot's Packages, and Release must list
+# no other file.  Report the time left before Valid-Until.  An
+# expired Valid-Until is reported but doesn't stop the run, since
+# renewing it is one of the tool's jobs.
+#
+# 3.2 Agreement with the state file [balledaudit/baseline.py]
+#
+# The signed Packages and the state file must list the same
+# packages, with the same versions and deb SHA256s.  With no
+# InRelease, the state file must list no packages: a first run.
+#
+# 3.3 Pool is append-only [balledaudit/baseline.py]
+#
+# Every deb the signed Packages names must be in the snapshot with
+# the SHA256 Packages gives, under a file name of the form in 4.1.
+#
+# 4 Change set [balledaudit/main.py]
+#
+# Read Claude's proposal, work out what changes, and reject what is
+# never acceptable.  Show a summary; kris continues or aborts.
+#
+# 4.1 Proposal format [balledaudit/changes.py]
+#
+# staging_dir/proposal, in ASCII.  The first line is
+# "balled-proposal 1".  Every other line is blank or one of:
+#   add pool/<name>_<version>_all.deb
+#   remove <name>
+# <name> matches [a-z0-9][a-z0-9+.-]+ and <version> matches
+# [0-9][A-Za-z0-9.+~-]*, so an epoch (":") can't appear.  A missing
+# proposal means no changes: a refresh run that renews Valid-Until.
+# These stop the run: a line that doesn't parse, a name on more than
+# one line, and a remove for a name the state file doesn't list.
+#
+# 4.2 Classification and early rejection [balledaudit/changes.py]
+#
+# Each package is unchanged, added, upgraded or removed.  An add at
+# the approved version and SHA256 is unchanged.  These mark the
+# package FAILED, with the reason:
+#  - an add whose version is lower than the approved one;
+#  - an add at the approved version with a different SHA256;
+#  - a name that matches a Debian package name or a name a Debian
+#    package provides, unless it's listed in collision_ok;
+#  - the same for each name the deb's Provides field lists (checked
+#    after 5.1).
+# Debian names come from the files in debian_lists whose names start
+# with debian_prefix and end with "_Packages".
+#
+# 5 Must-pass checks [balledaudit/main.py]
+#
+# Every added or upgraded package must pass 5.1 to 5.5.  A failure
+# marks the package FAILED with the reason, and the run goes on.
+# 5.6 collects risk flags, which never fail a package.
+#
+# 5.1 Deb structure [balledaudit/debs.py]
+#
+# Read the deb with "dpkg-deb --ctrl-tarfile" and "--fsys-tarfile"
+# and parse the tar streams in memory: never extract to disk.
+# Members must be regular files or directories, with no absolute
+# paths, no ".." components and no duplicates, owned by uid 0 and
+# gid 0.  Directories have mode 0755, files 0644 or 0755: no setuid,
+# setgid or sticky bits.  The control file must parse (12.2) and
+# have:
+#   Package and Version matching the file name,
+#   Architecture: all,
+#   Vcs-Git: url_prefix, then [A-Za-z0-9._-]+, then ".git"; for an
+#     upgrade, equal to the URL in the state file,
+#   Git-Commit: 40 lower-case hex digits.
+#
+# 5.2 Git [balledaudit/gitmirror.py]
+#
+# Fetch the Vcs-Git repository into a bare mirror,
+# mirrors/<name>.git in the config directory, allowing only
+# url_prefix's scheme and running no hooks.  Git-Commit must be a
+# commit in the mirror.  For an upgrade it must descend from the
+# approved commit.  The tree must contain only regular files (modes
+# 100644 and 100755): no symlinks and no submodules.  It must not
+# contain .gitmodules, any .gitattributes that uses "filter" or
+# "export-subst", or any Git LFS pointer.
+#
+# 5.3 Character allow-list [balledaudit/charset.py]
+#
+# Each of the following must decode as strict UTF-8, and every
+# character in it must be in the allow-list:
+#  - every path and file in the new tree, and in the approved tree
+#    for an upgrade, since its lines appear in the diff too;
+#  - every raw commit object in the reviewed range: messages,
+#    authors and committers;
+#  - every member name and member of the deb.
+# The allow-list is LF, the printable ASCII characters 0x20 to 0x7E,
+# and 223 further characters: those in ISO 8859 parts 1, 2, 3, 4,
+# 10, 14 and 15, less these:
+#   the C1 controls U+0080 to U+009F, no-break space U+00A0, soft
+#   hyphen U+00AD, the spacing accents U+00A8 U+00AF U+00B4 U+00B8
+#   U+02C7 U+02D8 U+02D9 U+02DB U+02DD, the ordinals U+00AA U+00BA,
+#   horizontal bar U+2015, D with stroke U+0110, multiplication sign
+#   U+00D7, broken bar U+00A6 and middle dot U+00B7.
+# The code lists the allowed characters as explicit code points.
+# Tab and CR are not allowed.
+#
+# 5.4 No binaries [balledaudit/charset.py]
+#
+# The allow-list excludes NUL and every control character but LF, so
+# 5.3 already rejects binaries.  To make the reason clear, a file
+# that starts with a known signature is reported as what it is: ELF,
+# Java class, WebAssembly, zip or jar, gzip.
+#
+# 5.5 Deb matches commit [balledaudit/manifest.py]
+#
+# The commit's tree must contain balled-manifest (5.5.1).  The deb's
+# data members must be exactly the manifest's data files, with the
+# same contents and modes, plus the directories above them and no
+# other directories.  Its control members must be exactly the
+# manifest's control files, plus, optionally, md5sums, which must
+# then list each data file's MD5 and nothing else.  Every control
+# member but "control" must equal its repository file.  The deb's
+# control file must have the same fields as the repository's, plus
+# Git-Commit, equal to the commit, and optionally Installed-Size.
+#
+# 5.5.1 Manifest format [balledaudit/manifest.py]
+#
+# The file balled-manifest at the top of the package's repository,
+# in ASCII.  The first line is "balled-manifest 1".  Every other line
+# is blank or one of:
+#   control <member> <repository path>
+#   data <mode> <install path> <repository path>
+# <member> is one of control, conffiles, preinst, postinst, prerm,
+# postrm, config, templates, triggers, and "control" is required.
+# Maintainer scripts (preinst, postinst, prerm, postrm, config) have
+# mode 0755 in the deb, the others 0644.  <mode> is 0644 or 0755.
+# <install path> is absolute.  Paths have no spaces, no empty
+# components and no "." or ".." components.  Each member and install
+# path appears once.
+#
+# 5.6 Risk flags [balledaudit/flags.py]
+#
+# Flags draw the reviewer's attention to:
+#  - each maintainer script present;
+#  - data files under sensitive paths (the list is in the code);
+#  - relationship fields (Depends, Pre-Depends, Recommends, Suggests,
+#    Enhances, Provides, Replaces, Breaks, Conflicts) that differ from
+#    the approved version, or that a new package has;
+#  - runs of 200 or more base64 characters, or of 128 or more hex
+#    digits;
+#  - decoding commands anywhere: base64 -d, base64 --decode, xxd -r,
+#    openssl enc;
+#  - downloading or compiling in maintainer scripts: curl, wget, pip,
+#    py3compile, gcc, cc, make.
+#
+# 6 Review [balledaudit/main.py]
+#
+# kris reviews the changed packages in any order from a menu (6.1)
+# and decides on each (6.2).
+#
+# 6.1 Menu [balledaudit/review.py]
+#
+# Every package is listed under a fixed index: 1 to 9, then a to z,
+# then A to Z.  Index 0 means "continue without approving any more".
+# Each entry shows its status: unchanged, unreviewed, approved,
+# rejected, deferred or FAILED.  The indices of unchanged, approved
+# and rejected entries are dimmed, and the status is always written
+# out.  An earlier rejection of the same deb (in the log, 11.2) is
+# noted.  Choosing a FAILED entry shows why it failed; it can't be
+# approved.  Choosing an unchanged entry shows its details.
+# Decisions can be changed until 0 is chosen.  On 0, the tool lists
+# the changes that will carry over to the next run, unreviewed or
+# deferred, and asks for confirmation.
+#
+# 6.2 Reviewing a package [balledaudit/review.py]
+#
+# Show the summary: versions, commits, deb SHA256, control fields,
+# data files with their modes, and risk flags.  On request, show the
+# commit log for the range (git log, through less), then the
+# side-by-side diff from the approved commit to the new one (git
+# diff, through delta).  A new package is diffed against the empty
+# tree.  A package can be approved only after its diff has been
+# shown in this run.  The decisions are approve, reject and defer.
+# A removal is shown with its current details, and approved only by
+# typing "remove <name>".
+#
+# 7 Assemble [balledaudit/main.py]
+#
+# Build the new index from the approved state plus the approved
+# changes.
+#
+# 7.1 New package set [balledaudit/assemble.py]
+#
+# Start from the state file, and apply the approved additions,
+# upgrades and removals.  Everything else stays as it was: an upgrade
+# that is rejected, deferred, unreviewed or FAILED keeps the approved
+# version, and such a new package stays out.
+#
+# 7.2 Index files [balledaudit/assemble.py]
+#
+# Copy the new set's debs from the snapshot into pool/ in a fresh
+# directory, and run "apt-ftparchive packages pool" there to make
+# Packages.  Check that it lists exactly the new set, with the right
+# versions, file names and SHA256s.  Run "apt-ftparchive release"
+# with Origin balled.melon.org, Label balled, Suite stable, and a
+# ValidTime that sets Valid-Until 90 days from now, or at the signing
+# key's expiry if that is sooner.  Check that Release has those
+# fields and a Valid-Until no later than intended, and lists
+# Packages, with its SHA256, and no other file.  A run with no
+# approved changes still does all this, which renews Valid-Until.
+#
+# 8 Final confirmation [balledaudit/main.py]
+#
+# Show what will be signed (8.1) and ask (8.2).
+#
+# 8.1 Layout [balledaudit/confirm.py]
+#
+# Each package, in the new set or removed, gets a heading line with
+# its name, marked "(changed)" if it changes, and two lines below it:
+# "new" above "old", each with the version, commit and deb SHA256,
+# in aligned columns.  A missing side reads "(none: new package)" or
+# "(removed)".  A blank line separates packages.  Then comes the
+# SHA256 of the Release to be signed, and its Valid-Until.  If the
+# terminal is narrower than the widest line, stop rather than wrap.
+#
+# 8.2 Confirmation [balledaudit/confirm.py]
+#
+# kris types the word "sign".  Anything else aborts without signing.
+#
+# 9 Sign [balledaudit/main.py]
+#
+# Sign Release (9.1).
+#
+# 9.1 Signing [balledaudit/sign.py]
+#
+# Run gpg with --homedir gnupg_home, --local-user key_fingerprint
+# followed by "!" (that key exactly), and --clearsign, writing to a
+# new file in the working directory.  gpg asks for the passphrase.
+# Verify the result as in 3.1; the signed text must equal Release
+# byte for byte.
+#
+# 10 Write to the live repository [balledaudit/main.py]
+#
+# Write the new index into repo_dir (10.1, 10.2).
+#
+# 10.1 Safe writing [balledaudit/safefs.py]
+#
+# Open the directory as in 2.1.  Create a temporary file under a
+# random name with O_CREAT, O_EXCL and O_NOFOLLOW, write it, set its
+# mode through the open file, fsync it, rename it into place, and
+# fsync the directory.  Never chmod or chown by path.
+#
+# 10.2 Order [balledaudit/publish.py]
+#
+# Write Packages, then Release, then InRelease, each with mode 0664
+# so that unison, running as claude, can read them.
+#
+# 11 Record [balledaudit/main.py]
+#
+# Only after the live repository is written, record what was signed
+# (11.1 to 11.4).  A crash before this point leaves the state file
+# behind the signature, which only means re-auditing.
+#
+# 11.1 State file [balledaudit/state.py]
+#
+# The file "state" in the config directory, in ASCII.  The first line
+# is "balled-audit-state 1".  Every other line is
+#   package <name> <version> <commit> <deb SHA256> <Vcs-Git URL>
+# with each name once.  It is replaced atomically (10.1), mode 0600.
+#
+# 11.2 Log [balledaudit/state.py]
+#
+# The file "log" in the config directory.  Each decision and each
+# signature adds a line, beginning with the UTC time:
+#   <time> approve <name> <version> <commit> <deb SHA256>
+#   <time> reject <name> <version> <commit> <deb SHA256>
+#   <time> remove <name> <version> <commit> <deb SHA256>
+#   <time> sign <Release SHA256> valid-until <time>
+# Lines are never changed or removed.
+#
+# 11.3 History [balledaudit/state.py]
+#
+# If the config directory is a git repository, commit state and log.
+# A failed commit is reported but doesn't undo anything.
+#
+# 11.4 Pins [balledaudit/gitmirror.py]
+#
+# For each approved commit, create refs/balled/approved/<commit> in
+# its mirror, so that git never discards it.
+#
+# 12 Helpers [-]
+#
+# 12.1 Display [balledaudit/display.py]
+#
+# display.safe() shows a string or bytes from untrusted input with
+# every character outside the allow-list (5.3), and every backslash,
+# written as a visible escape such as \x1b or \u202e, so that nothing
+# reaches the terminal that could control it.  Invalid UTF-8 bytes
+# are written as \xNN.  The only terminal escapes the tool emits are
+# its own dimming (6.1), and only when stdout is a terminal.
+#
+# 12.2 Control file parsing [balledaudit/deb822.py]
+#
+# A strict parser for control files, Packages and Release.  A stanza
+# is a run of non-blank lines.  A field line is a name of letters,
+# digits and hyphens, starting with a letter or digit, then ":" and
+# the value.  A line starting with a space continues the previous
+# field.  Duplicate fields, comments and anything else are errors.
+#
+# 12.3 Subprocesses [balledaudit/proc.py]
+#
+# Subprocesses get a fixed environment: PATH=/usr/bin:/bin,
+# LC_ALL=C.UTF-8, HOME from the password database, and only TERM,
+# COLUMNS, LINES, LESS, GPG_TTY, DISPLAY, WAYLAND_DISPLAY,
+# XDG_RUNTIME_DIR and DBUS_SESSION_BUS_ADDRESS from the caller.
+# Output that is captured is limited in size; exceeding the limit is
+# an error.
+#
+# 13 Spec checker [tools/check_spec.py]
+#
+# tools/check_spec.py checks that SPEC.txt and the code agree:
+#  - every line of SPEC.txt is "#" or starts with "# ", and is at
+#    most 72 characters long;
+#  - a section starts at a heading line, "# <number> <title> [<file>]",
+#    and runs to the next heading; numbers increase;
+#  - each tagged file exists, and the lines in it that are "#" or
+#    start with "# " are exactly its sections, in order;
+#  - no other .py file in the repository has such lines.
+#
+# 14 Tests [-]
+#
+# tests/ holds unit tests and an end-to-end test with hostile
+# fixtures; run them with "python3 -m unittest discover tests".
+# Hostile bytes in fixtures are written as escapes, so the test
+# sources obey the character rules themselves.

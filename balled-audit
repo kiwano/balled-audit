@@ -1,0 +1,13 @@
+#!/usr/bin/python3 -IB
+## Entry point.  -I ignores PYTHON* environment variables and the user
+## site directory, and leaves the script's directory off sys.path, so
+## the package is added explicitly from this file's real location.
+## -B writes no bytecode.
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+from balledaudit import main  # noqa: E402
+
+sys.exit(main.main(sys.argv[1:]))
