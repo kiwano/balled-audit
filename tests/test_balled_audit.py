@@ -136,6 +136,30 @@ class SafeFs(unittest.TestCase):
             with self.assertRaises(Stop):
                 preflight.check_components(d, os.geteuid())
 
+    def test_own_code(self):
+        ## 1.8, with the path components above top left to check_components.
+        with tempfile.TemporaryDirectory() as t, \
+                mock.patch.object(preflight, "check_components"):
+            top = os.path.join(t, "balledaudit")
+            os.mkdir(top, 0o755)
+            f = os.path.join(top, "main.py")
+            with open(f, "w") as fh:
+                fh.write("pass\n")
+            os.chmod(f, 0o644)
+            preflight.check_code(top)
+            os.chmod(f, 0o664)
+            with self.assertRaises(Stop):
+                preflight.check_code(top)
+            os.chmod(f, 0o644)
+            os.mkdir(os.path.join(top, "__pycache__"))
+            os.chmod(os.path.join(top, "__pycache__"), 0o775)
+            with self.assertRaises(Stop):
+                preflight.check_code(top)
+            os.rmdir(os.path.join(top, "__pycache__"))
+            os.symlink("main.py", os.path.join(top, "x.py"))
+            with self.assertRaises(Stop):
+                preflight.check_code(top)
+
 
 ## End-to-end ---------------------------------------------------------
 
@@ -263,6 +287,7 @@ class EndToEnd(unittest.TestCase):
     def run_tool(self, answers):
         answers = iter(answers)
         with mock.patch.object(preflight, "check_components"), \
+                mock.patch.object(preflight, "check_code"), \
                 mock.patch.object(preflight, "check_user"), \
                 mock.patch.object(gitmirror.Mirror, "show_log"), \
                 mock.patch.object(gitmirror.Mirror, "show_diff"), \

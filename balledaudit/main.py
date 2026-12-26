@@ -30,7 +30,7 @@ def run(config_link):
 # 1 Preflight [balledaudit/main.py]
 #
 # Check the environment before touching anything Claude controls
-# (1.1 to 1.7).  Any failure stops the run.
+# (1.1 to 1.8).  Any failure stops the run.
 #
     config_dir, cfd = preflight.config_dir(config_link)
     lock = preflight.lock(cfd)
@@ -40,6 +40,7 @@ def run(config_link):
     preflight.check_hardlinks()
     preflight.check_programs()
     key_expiry = preflight.check_key(cfg)
+    preflight.check_code()
     approved = state.read_state(cfd)
     log = state.read_log(cfd)
 

@@ -1,0 +1,26 @@
+balled-manifest 1
+control control debian/control
+data 0755 /usr/bin/balled-audit balled-audit
+data 0644 /usr/lib/python3/dist-packages/balledaudit/assemble.py balledaudit/assemble.py
+data 0644 /usr/lib/python3/dist-packages/balledaudit/baseline.py balledaudit/baseline.py
+data 0644 /usr/lib/python3/dist-packages/balledaudit/changes.py balledaudit/changes.py
+data 0644 /usr/lib/python3/dist-packages/balledaudit/charset.py balledaudit/charset.py
+data 0644 /usr/lib/python3/dist-packages/balledaudit/confirm.py balledaudit/confirm.py
+data 0644 /usr/lib/python3/dist-packages/balledaudit/deb822.py balledaudit/deb822.py
+data 0644 /usr/lib/python3/dist-packages/balledaudit/debs.py balledaudit/debs.py
+data 0644 /usr/lib/python3/dist-packages/balledaudit/display.py balledaudit/display.py
+data 0644 /usr/lib/python3/dist-packages/balledaudit/errors.py balledaudit/errors.py
+data 0644 /usr/lib/python3/dist-packages/balledaudit/flags.py balledaudit/flags.py
+data 0644 /usr/lib/python3/dist-packages/balledaudit/gitmirror.py balledaudit/gitmirror.py
+data 0644 /usr/lib/python3/dist-packages/balledaudit/__init__.py balledaudit/__init__.py
+data 0644 /usr/lib/python3/dist-packages/balledaudit/main.py balledaudit/main.py
+data 0644 /usr/lib/python3/dist-packages/balledaudit/manifest.py balledaudit/manifest.py
+data 0644 /usr/lib/python3/dist-packages/balledaudit/preflight.py balledaudit/preflight.py
+data 0644 /usr/lib/python3/dist-packages/balledaudit/proc.py balledaudit/proc.py
+data 0644 /usr/lib/python3/dist-packages/balledaudit/publish.py balledaudit/publish.py
+data 0644 /usr/lib/python3/dist-packages/balledaudit/review.py balledaudit/review.py
+data 0644 /usr/lib/python3/dist-packages/balledaudit/safefs.py balledaudit/safefs.py
+data 0644 /usr/lib/python3/dist-packages/balledaudit/sign.py balledaudit/sign.py
+data 0644 /usr/lib/python3/dist-packages/balledaudit/snapshot.py balledaudit/snapshot.py
+data 0644 /usr/lib/python3/dist-packages/balledaudit/state.py balledaudit/state.py
+data 0644 /usr/share/doc/balled-audit/SPEC.txt SPEC.txt

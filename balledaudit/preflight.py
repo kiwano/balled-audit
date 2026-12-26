@@ -262,3 +262,33 @@ def check_key(cfg):
     if expiry is not None and expiry <= time.time():
         raise Stop("the signing key has expired")
     return expiry
+
+
+# 1.8 Own code [balledaudit/preflight.py]
+#
+# Resolve the directory holding the balledaudit modules and check
+# every component of its path as in 1.1.  Everything inside it, at
+# any depth, must be owned by root or the running user, must not be
+# writable by group or others, and must not be a symlink.  This
+# holds for a reviewed checkout run in place and for the installed
+# package (0.3).
+#
+
+
+def check_code(top=None):
+    ## Python reads an existing __pycache__ even under -B, so it is
+    ## checked like everything else here.  top is for tests only.
+    uid = os.geteuid()
+    if top is None:
+        top = os.path.dirname(os.path.realpath(__file__))
+    check_components(top, uid)
+    for dirpath, dirnames, filenames in os.walk(top):
+        for name in dirnames + filenames:
+            path = os.path.join(dirpath, name)
+            st = os.lstat(path)
+            if stat.S_ISLNK(st.st_mode):
+                raise Stop(f"{path} is a symlink")
+            if st.st_uid not in (0, uid):
+                raise Stop(f"{path} is owned by uid {st.st_uid}")
+            if st.st_mode & 0o022:
+                raise Stop(f"{path} is writable by group or others")

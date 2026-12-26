@@ -1,0 +1,13 @@
+Package: balled-audit
+Version: 0.1
+Architecture: all
+Maintainer: Kris Coward <github@melon.org>
+Depends: python3, python3-apt, git, git-delta, gnupg, gpgv, dpkg, apt-utils, less
+Section: admin
+Priority: optional
+Vcs-Git: https://github.com/kiwano/balled-audit.git
+Description: audit and sign updates to the balled.melon.org apt repository
+ Checks each package Claude proposes (deb structure, its git commit,
+ the character allow-list, no binaries, the deb matching the commit),
+ shows the changes for review, and signs the approved index with
+ kris's key.  SPEC.txt describes the whole workflow.

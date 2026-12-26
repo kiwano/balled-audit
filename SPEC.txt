@@ -57,8 +57,10 @@
 # git-delta, gnupg, gpgv, dpkg, apt-utils, less.
 #
 # Install a reviewed commit of this repository into a directory that
-# only kris can write, and run it from there:
-#   git clone <url> ~/src/balled-audit
+# only kris can write, and run it from there.  The umask keeps the
+# files from being group-writable, which 1.8 refuses:
+#   mkdir -m 700 ~/src
+#   (umask 022 && git clone <url> ~/src/balled-audit)
 #   git -C ~/src/balled-audit checkout --detach <reviewed commit>
 #   ~/src/balled-audit/balled-audit
 #
@@ -74,10 +76,17 @@
 #   chmod 600 SENTINEL config state balled.gpg
 #   git init     (optional: keeps a history of state and log, 11.3)
 #
+# Once balled-audit is itself in the repository, install the package
+# and run "balled-audit"; the config directory stays the same.  The
+# package puts the entry script in /usr/bin and the modules in
+# /usr/lib/python3/dist-packages/balledaudit.  The entry script adds
+# its own directory to the module path only when a balledaudit
+# directory sits beside it, as in a checkout.
+#
 # 1 Preflight [balledaudit/main.py]
 #
 # Check the environment before touching anything Claude controls
-# (1.1 to 1.7).  Any failure stops the run.
+# (1.1 to 1.8).  Any failure stops the run.
 #
 # 1.1 Config directory [balledaudit/preflight.py]
 #
@@ -138,6 +147,15 @@
 # gnupg_home must hold the secret key with key_fingerprint, able to
 # sign, not revoked and not expired.  Its expiry, if any, limits
 # Valid-Until (7.2).
+#
+# 1.8 Own code [balledaudit/preflight.py]
+#
+# Resolve the directory holding the balledaudit modules and check
+# every component of its path as in 1.1.  Everything inside it, at
+# any depth, must be owned by root or the running user, must not be
+# writable by group or others, and must not be a symlink.  This
+# holds for a reviewed checkout run in place and for the installed
+# package (0.3).
 #
 # 2 Snapshot [balledaudit/main.py]
 #

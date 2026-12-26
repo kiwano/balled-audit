@@ -1,12 +1,18 @@
 #!/usr/bin/python3 -IB
 ## Entry point.  -I ignores PYTHON* environment variables and the user
-## site directory, and leaves the script's directory off sys.path, so
-## the package is added explicitly from this file's real location.
+## site directory, and leaves the script's directory off sys.path.
 ## -B writes no bytecode.
+##
+## In a checkout, balledaudit/ sits beside this file, so its real
+## location goes first on sys.path.  Installed as /usr/bin/balled-audit,
+## nothing sits beside it, and the modules come from
+## /usr/lib/python3/dist-packages (SPEC 0.3).
 import os
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+here = os.path.dirname(os.path.realpath(__file__))
+if os.path.isdir(os.path.join(here, "balledaudit")):
+    sys.path.insert(0, here)
 
 from balledaudit import main  # noqa: E402
 
